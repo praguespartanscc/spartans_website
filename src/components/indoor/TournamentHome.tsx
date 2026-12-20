@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { createClientComponentClient } from '@supabase/auth-helpers-nextjs';
 import toast, { Toaster } from 'react-hot-toast';
@@ -15,7 +15,8 @@ import { isKnockout, otherMatches } from '@/lib/indoor/tournament';
 import type { CachedTournament } from '@/lib/indoor/tstore';
 import { cacheTournament, forgetTournament, loadTournament, mergeMatches } from '@/lib/indoor/tstore';
 import type { Problem, Saved } from '@/lib/indoor/tsync';
-import { PROBLEM_TEXT, fetchTournament, updateFixture, updateTeam } from '@/lib/indoor/tsync';
+import { PROBLEM_TEXT, fetchTournament, updateFixture, updateTeam, upgradeOldRecords } from '@/lib/indoor/tsync';
+import type { MatchSummary } from '@/lib/indoor/store';
 import { formatChoices } from '@/lib/indoor/schedule';
 import type { Member } from './MemberGate';
 import Scorer from './Scorer';
@@ -97,7 +98,27 @@ export default function TournamentHome({ id, member }: { id: string; member: Mem
     };
   }, [id, load]);
 
-  const matches = useMemo(() => (data ? mergeMatches(id, data.matches, listLocal()) : []), [data, id, tick]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Games scored before fours and sixes were counted: their records are brought up to date
+  // from their balls, once per visit, and used here straight away.
+  const [upgraded, setUpgraded] = useState<Map<string, MatchSummary>>(new Map());
+  const tried = useRef(new Set<string>());
+  useEffect(() => {
+    if (!data || noSignal) return;
+    let stopped = false;
+    upgradeOldRecords(createClientComponentClient(), data.matches, tried.current)
+      .then((done) => {
+        if (!stopped && done.size) setUpgraded((old) => new Map([...old, ...done]));
+      })
+      .catch(() => {});
+    return () => {
+      stopped = true;
+    };
+  }, [data, noSignal]);
+
+  const matches = useMemo(
+    () => (data ? mergeMatches(id, data.matches, listLocal()).map((m) => (upgraded.has(m.id) && m.summary?.digest?.v === 1 ? { ...m, summary: upgraded.get(m.id)! } : m)) : []),
+    [data, id, tick, upgraded], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const b = useMemo(
     () => (data ? makeBoard({ teams: data.teams, fixtures: data.fixtures, matches, points: data.tournament.settings.points, bpo: data.tournament.rules.match.ballsPerOver, sharedTitle: data.tournament.settings.sharedTitle }) : null),
     [data, matches],

@@ -5,7 +5,8 @@ import { oversText } from '@/lib/indoor/engine';
 import type { Board, Outcome, Row } from '@/lib/indoor/standings';
 import { nrrText } from '@/lib/indoor/standings';
 import type { PlayerTotals } from '@/lib/indoor/stats';
-import { MVP, dismissals, economy, leaders, strikeRate, thresholds } from '@/lib/indoor/stats';
+import type { BoundaryOrder } from '@/lib/indoor/stats';
+import { MVP, dismissals, economy, leaders, most, strikeRate, thresholds } from '@/lib/indoor/stats';
 import type { Fixture, TeamRef, TournamentTeam } from '@/lib/indoor/tournament';
 import { fixtureTitle, isKnockout, refLabel } from '@/lib/indoor/tournament';
 import { LOCALE, tr, type Lang } from '@/lib/i18n';
@@ -259,10 +260,11 @@ export function TableKey({ lang }: { lang: Lang }) {
   );
 }
 
-type BoardId = 'runs' | 'strikeRate' | 'wickets' | 'economy' | 'fielding' | 'mvp';
+type BoardId = 'runs' | 'strikeRate' | 'wickets' | 'economy' | 'fielding' | 'mvp' | 'boundaries';
 const BOARDS: { id: BoardId; en: string; cs: string }[] = [
   { id: 'runs', en: 'Runs', cs: 'Běhy' },
   { id: 'wickets', en: 'Wickets', cs: 'Wickety' },
+  { id: 'boundaries', en: '4s and 6s', cs: '4 a 6' },
   { id: 'mvp', en: 'MVP', cs: 'MVP' },
   { id: 'strikeRate', en: 'Strike rate', cs: 'Strike rate' },
   { id: 'economy', en: 'Economy', cs: 'Ekonomie' },
@@ -274,7 +276,13 @@ type Col = { head: { en: string; cs: string }; cell: (p: PlayerTotals) => string
 export function StatsTables({ lang, players, bpo, games, star }: { lang: Lang; players: PlayerTotals[]; bpo: number; games: number; star?: string | null }) {
   const [board, setBoard] = useState<BoardId>('runs');
   const [all, setAll] = useState(false);
-  const list = leaders(players, board, { bpo, games });
+  const [order, setOrder] = useState<BoundaryOrder>('sixes');
+  const list = leaders(players, board, { bpo, games, by: order });
+  const sixes = most(players, (p) => p.bat.sixes);
+  const fours = most(players, (p) => p.bat.fours);
+  // Boundaries from games whose record has no fours and sixes yet.
+  const unsplit = players.reduce((n, p) => n + p.bat.unsplit, 0);
+  const names = (list2: PlayerTotals[]) => list2.map((p) => p.name).join(tr(lang, { en: ' and ', cs: ' a ' }));
   const min = thresholds(games, bpo);
   const best = (p: PlayerTotals) => (p.bowl.best ? `${p.bowl.best.w}/${p.bowl.best.r}` : '');
   const cols: Record<BoardId, Col[]> = {
@@ -315,6 +323,11 @@ export function StatsTables({ lang, players, bpo, games, star }: { lang: Lang; p
       { head: { en: 'Wkts', cs: 'W' }, cell: (p) => p.bowl.wickets },
       { head: { en: 'Field', cs: 'Pole' }, cell: dismissals },
     ],
+    boundaries: [
+      { head: { en: '6s', cs: '6' }, cell: (p) => p.bat.sixes, main: order === 'sixes' },
+      { head: { en: '4s', cs: '4' }, cell: (p) => p.bat.fours, main: order === 'fours' },
+      { head: { en: 'All', cs: 'Vše' }, cell: (p) => p.bat.boundaries, main: order === 'total' },
+    ],
   };
   const note: Record<BoardId, string | null> = {
     runs: tr(lang, { en: 'Runs are after wicket penalties, as on the scorecard. Strike rate uses runs off the bat.', cs: 'Běhy jsou po odečtení trestů za wickety, stejně jako ve výsledkové listině. Strike rate počítá běhy z pálky.' }),
@@ -326,6 +339,18 @@ export function StatsTables({ lang, players, bpo, games, star }: { lang: Lang; p
       en: `${MVP.run} point per run, ${MVP.wicket} per wicket, ${MVP.fielding} per catch, run out or stumping.`,
       cs: `${MVP.run} bod za běh, ${MVP.wicket} za wicket, ${MVP.fielding} za chyt, run out nebo stumping.`,
     }),
+    boundaries:
+      tr(lang, {
+        en: 'A four or a six is a ball hit onto a boundary wall worth 4 or 6. "All" also counts boundary walls worth anything else.',
+        cs: 'Čtyřka nebo šestka je míč odpálený na hraniční stěnu za 4 nebo 6 běhů. „Vše“ počítá i hraniční stěny s jinou hodnotou.',
+      }) +
+      (unsplit
+        ? ' ' +
+          tr(lang, {
+            en: `${unsplit} ${unsplit === 1 ? 'boundary' : 'boundaries'} from earlier games ${unsplit === 1 ? 'is' : 'are'} in "All" but not yet split into fours and sixes.`,
+            cs: `Počet hranic ze starších zápasů, které jsou ve „Vše“, ale zatím nejsou rozdělené na čtyřky a šestky: ${unsplit}.`,
+          })
+        : ''),
   };
   const shown = all ? list : list.slice(0, 10);
   const head = 'px-1.5 py-2 font-display text-xs font-bold uppercase italic text-muted';
@@ -347,6 +372,46 @@ export function StatsTables({ lang, players, bpo, games, star }: { lang: Lang; p
           </button>
         ))}
       </div>
+      {board === 'boundaries' && list.length > 0 && (
+        <div className="mt-4 space-y-3">
+          <dl className="grid gap-2 sm:grid-cols-2">
+            {(
+              [
+                [tr(lang, { en: 'Most sixes', cs: 'Nejvíc šestek' }), sixes],
+                [tr(lang, { en: 'Most fours', cs: 'Nejvíc čtyřek' }), fours],
+              ] as [string, typeof sixes][]
+            ).map(([label, top]) => (
+              <div key={label} className="card p-4">
+                <dt className="eyebrow">{label}</dt>
+                <dd className="mt-2 flex items-baseline justify-between gap-3">
+                  <span className="min-w-0 font-semibold text-cream">{top.players.length ? names(top.players) : tr(lang, { en: 'Nobody yet', cs: 'Zatím nikdo' })}</span>
+                  {top.n > 0 && <span className="shrink-0 font-varsity text-2xl text-gold">{top.n}</span>}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label={tr(lang, { en: 'Order the table by', cs: 'Seřadit tabulku podle' })}>
+            <span className="text-sm text-muted">{tr(lang, { en: 'Order by', cs: 'Seřadit podle' })}</span>
+            {(
+              [
+                ['sixes', { en: '6s', cs: '6' }],
+                ['fours', { en: '4s', cs: '4' }],
+                ['total', { en: 'All', cs: 'Vše' }],
+              ] as [BoundaryOrder, { en: string; cs: string }][]
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={order === id}
+                onClick={() => setOrder(id)}
+                className={`min-h-11 min-w-11 px-3 font-display text-sm font-bold uppercase italic ${order === id ? 'bg-cream text-ink' : 'border border-cream/22 text-muted'}`}
+              >
+                {label[lang]}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {list.length === 0 ? (
         <p className="mt-4 border border-dashed border-cream/22 p-4 text-muted">{tr(lang, { en: 'Nothing here yet. It fills in as games are scored.', cs: 'Zatím tu nic není. Tabulka se plní s odehranými zápasy.' })}</p>
       ) : (

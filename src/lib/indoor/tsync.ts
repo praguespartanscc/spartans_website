@@ -2,6 +2,10 @@
 // schedule that several people look at, so the server's copy is the one that counts.
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { replay } from './engine.ts';
+import { digestOf, isOldDigest, upgradeDigest } from './stats.ts';
+import type { MatchSummary } from './store.ts';
+import { fetchMatch } from './sync.ts';
 import type { Fixture, Tournament, TournamentData, TournamentMatch, TournamentTeam } from './tournament.ts';
 
 const MATCH_COLUMNS = 'id, tournament_id, fixture_id, status, share_slug, team_a, team_b, summary, played_on, created_at, updated_at';
@@ -132,4 +136,41 @@ export async function deleteTournament(supabase: SupabaseClient, id: string): Pr
   if (error) return fail(error);
   if (!data?.length) return { ok: false, problem: 'refused', message: 'no row deleted' };
   return { ok: true };
+}
+
+// Finished games whose stored record was made before something new was counted (fours and
+// sixes, for one). Each is replayed from its balls and, when the replay says exactly what the
+// stored record says, brought up to date. Returns the new summaries by match id, for the page to
+// use at once.
+//
+// It also tries to save each one, so the public page and everyone else get it. The database
+// only lets an admin or the game's scorer change a match, so for anyone else that save quietly
+// does nothing. It is only made if the match has not changed since it was read.
+export async function upgradeOldRecords(supabase: SupabaseClient, matches: TournamentMatch[], skip: Set<string>): Promise<Map<string, MatchSummary>> {
+  const out = new Map<string, MatchSummary>();
+  for (const m of matches) {
+    const stored = m.summary?.digest;
+    if (m.status !== 'complete' || !stored || !isOldDigest(stored) || skip.has(m.id)) continue;
+    skip.add(m.id); // one try per visit, whatever happens
+    const full = await fetchMatch(supabase, m.id).catch(() => null);
+    const now = full?.match.summary;
+    if (!full || !now?.digest || !isOldDigest(now.digest)) continue;
+    const digest = upgradeDigest(now.digest, digestOf(replay(full.match.setup, full.events)));
+    if (!digest) continue; // the balls do not add up to the stored score: leave it alone
+    const summary: MatchSummary = { ...now, digest };
+    out.set(m.id, summary);
+    if (full.match.updated_at) {
+      await supabase
+        .from('indoor_matches')
+        .update({ summary })
+        .eq('id', m.id)
+        .eq('updated_at', full.match.updated_at)
+        .select('id')
+        .then(
+          () => {},
+          () => {},
+        );
+    }
+  }
+  return out;
 }

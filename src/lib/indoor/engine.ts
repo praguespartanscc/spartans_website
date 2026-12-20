@@ -62,7 +62,9 @@ export type BatterLine = {
   status: 'yet' | 'batting' | 'out' | 'retired';
   howOut: DismissalKind | null;
   zoneHits: Record<string, number>;
-  boundaries: number;
+  boundaries: number; // hits on a boundary wall, whatever it is worth
+  fours: number; // of those, on a wall worth 4 at the time
+  sixes: number; // and on a wall worth 6
 };
 
 export type BowlerLine = { id: string; name: string; balls: number; runs: number; wickets: number; wides: number; noBalls: number; overs: number[] };
@@ -190,7 +192,7 @@ function nameOf(state: MatchState, team: TeamIndex, id: string): string {
 }
 
 function batterLine(id: string, name: string): BatterLine {
-  return { id, name, runs: 0, scored: 0, balls: 0, outs: 0, penaltyRuns: 0, visits: 0, visitRuns: 0, visitBalls: 0, prevStatus: 'yet', status: 'yet', howOut: null, zoneHits: {}, boundaries: 0 };
+  return { id, name, runs: 0, scored: 0, balls: 0, outs: 0, penaltyRuns: 0, visits: 0, visitRuns: 0, visitBalls: 0, prevStatus: 'yet', status: 'yet', howOut: null, zoneHits: {}, boundaries: 0, fours: 0, sixes: 0 };
 }
 
 function startInnings(state: MatchState, index: TeamIndex, batting: TeamIndex): InningsState {
@@ -485,7 +487,12 @@ function ball(state: MatchState, inn: InningsState, eventId: string, input: Ball
   }
   if (v.struckZone) {
     striker.zoneHits[v.struckZone.id] = (striker.zoneHits[v.struckZone.id] ?? 0) + 1;
-    if (v.struckZone.boundary) striker.boundaries += 1;
+    if (v.struckZone.boundary) {
+      striker.boundaries += 1;
+      // What the wall paid on this ball, so a wall revalued mid match counts as it was hit.
+      if (v.wallRuns === 4) striker.fours += 1;
+      else if (v.wallRuns === 6) striker.sixes += 1;
+    }
   }
   const extra = input.extra;
   if (extra === 'wide') inn.extras.wides += v.extraRuns;

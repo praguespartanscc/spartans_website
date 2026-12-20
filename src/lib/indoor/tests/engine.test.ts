@@ -486,3 +486,50 @@ test('after everyone is out, the first out is the first back, whatever the order
   assert.equal(inn0(st).striker, 'a1');
   assert.deepEqual(inn0(st).queue.returning, ['a4', 'a3']);
 });
+
+// ---------- Fours and sixes ----------
+
+test('a four and a six are counted for the batter who hit them', () => {
+  // Far wall on the full is 4, after a bounce 6. A run taken as well changes nothing.
+  const st = new Log().bowl('b1').run(0, 'farFull').run(0, 'farFull').run(2, 'farBounce').run(1, 'farLeft').play(setup(rules()));
+  const a1 = inn0(st).batters.a1;
+  assert.deepEqual([a1.fours, a1.sixes, a1.boundaries], [2, 1, 3]);
+  // The six came with two runs, so the strike stayed. The single then swapped it.
+  assert.deepEqual([inn0(st).batters.a2.fours, inn0(st).batters.a2.sixes], [0, 0]);
+});
+
+test('a boundary wall worth something else is a boundary but not a four or a six', () => {
+  const st = new Log().bowl('b1').run(0, 'farFull').run(0, 'farBounce').play(setup(QUICK_RULES));
+  // Every wall is 1 in the quick game. Both hits are boundaries, neither is a four or a six.
+  const a1 = inn0(st).batters.a1;
+  assert.deepEqual([a1.fours, a1.sixes, a1.boundaries], [0, 0, 2]);
+});
+
+test('a wicket ball, a wide and a bye onto the far wall are not fours or sixes', () => {
+  const st = new Log()
+    .bowl('b1')
+    .out('caught', { zone: 'farFull' }) // the wicket ball scores nothing under league rules
+    .extra('wide', 0, 'farBounce')
+    .extra('bye', 0, 'farFull')
+    .extra('noBall', 0, 'farBounce') // a no ball is still off the bat
+    .play(setup(rules()));
+  const all = Object.values(inn0(st).batters);
+  assert.equal(all.reduce((n, b) => n + b.fours, 0), 0);
+  assert.equal(all.reduce((n, b) => n + b.sixes, 0), 1);
+});
+
+test('a wall revalued mid match counts as it was when it was hit', () => {
+  const zones = STANDARD_ZONES.map((z) => (z.id === 'farFull' ? { ...z, runs: 6 } : z));
+  const log = new Log().bowl('b1').run(0, 'farFull');
+  log.event({ type: 'rulesChange', data: { patch: { zones } } } as never).run(0, 'farFull');
+  const a1 = inn0(log.play(setup(rules()))).batters.a1;
+  assert.deepEqual([a1.fours, a1.sixes], [1, 1]);
+});
+
+test('undoing a six takes it off the count', () => {
+  const log = new Log().bowl('b1').run(0, 'farBounce').run(0, 'farBounce');
+  const s = setup(rules());
+  assert.equal(inn0(log.play(s)).batters.a1.sixes, 2);
+  const undone: IndoorEvent[] = log.events.map((e, i) => (i === log.events.length - 1 ? { ...e, deleted: true } : e));
+  assert.equal(inn0(replay(s, undone)).batters.a1.sixes, 1);
+});

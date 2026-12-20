@@ -72,6 +72,9 @@ function InningsCard({ state, inn, lang }: { state: MatchState; inn: InningsStat
   const batted = inn.battingOrder.map((id) => inn.batters[id]).filter(Boolean);
   const notIn = Object.values(inn.batters).filter((b) => b.status === 'yet');
   const name = (id: string) => inn.batters[id]?.name ?? '';
+  // Fours and sixes only mean something when a boundary wall is worth 4 or 6 (in a quick game
+  // every wall is 1), or when someone hit one before the walls were changed.
+  const foursAndSixes = state.rules.zones.some((z) => z.enabled && z.boundary && (z.runs === 4 || z.runs === 6)) || batted.some((b) => b.fours + b.sixes > 0);
 
   const status = (b: (typeof batted)[number]) => {
     if (b.status === 'batting') return tr(lang, { en: 'not out', cs: 'nevyřazen' });
@@ -98,7 +101,17 @@ function InningsCard({ state, inn, lang }: { state: MatchState; inn: InningsStat
               <th className="py-2 font-normal">{tr(lang, { en: 'Batter', cs: 'Pálkař' })}</th>
               <th className="py-2 text-right font-normal">R</th>
               <th className="py-2 text-right font-normal">{tr(lang, { en: 'B', cs: 'M' })}</th>
-              <th className="py-2 text-right font-normal">{tr(lang, { en: 'Out', cs: 'Vyř.' })}</th>
+              {foursAndSixes && (
+                <>
+                  <th className="py-2 pl-2 text-right font-normal" title={tr(lang, { en: 'Fours', cs: 'Čtyřky' })}>
+                    4s
+                  </th>
+                  <th className="py-2 pl-2 text-right font-normal" title={tr(lang, { en: 'Sixes', cs: 'Šestky' })}>
+                    6s
+                  </th>
+                </>
+              )}
+              <th className="py-2 pl-2 text-right font-normal">{tr(lang, { en: 'Out', cs: 'Vyř.' })}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-cream/10">
@@ -110,7 +123,13 @@ function InningsCard({ state, inn, lang }: { state: MatchState; inn: InningsStat
                 </td>
                 <td className="py-2 text-right font-varsity text-base">{b.runs}</td>
                 <td className="py-2 text-right text-muted">{b.balls}</td>
-                <td className="py-2 text-right text-muted">{b.outs}</td>
+                {foursAndSixes && (
+                  <>
+                    <td className={`py-2 pl-2 text-right ${b.fours ? 'text-sand' : 'text-muted'}`}>{b.fours}</td>
+                    <td className={`py-2 pl-2 text-right ${b.sixes ? 'text-sand' : 'text-muted'}`}>{b.sixes}</td>
+                  </>
+                )}
+                <td className="py-2 pl-2 text-right text-muted">{b.outs}</td>
               </tr>
             ))}
           </tbody>

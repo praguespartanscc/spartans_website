@@ -10,8 +10,9 @@ import { nameKey, nearName } from './names.ts';
 
 // Short keys: this travels with every score update.
 // i: batted (1) or not (0). r: runs as on the card (after wicket penalties). s: runs off the bat.
-// b: balls. o: times out. x: boundary hits.
-export type BatLine = { id: string; n: string; t: TeamIndex; i: 0 | 1; r: number; s: number; b: number; o: number; x: number };
+// b: balls. o: times out. x: boundary hits. f, sx: how many of those were fours and sixes
+// (missing on records made before fours and sixes were counted).
+export type BatLine = { id: string; n: string; t: TeamIndex; i: 0 | 1; r: number; s: number; b: number; o: number; x: number; f?: number; sx?: number };
 // b: legal balls. r: runs conceded. w: wickets. wd, nb: wides and no balls bowled.
 export type BowlLine = { id: string; n: string; t: TeamIndex; b: number; r: number; w: number; wd: number; nb: number };
 // c: catches. ro: run outs. st: stumpings.
@@ -21,7 +22,7 @@ export type FieldLine = { id: string; n: string; t: TeamIndex; c: number; ro: nu
 export type DigestInnings = { t: TeamIndex; r: number; w: number; b: number; q: number; e: EndReason | null };
 
 export type MatchDigest = {
-  v: 1;
+  v: 1 | 2; // 2: batting lines carry fours and sixes
   teams: [string | null, string | null]; // tournament team ids, in setup order
   bpo: number;
   complete: boolean;
@@ -46,7 +47,7 @@ export function digestOf(state: MatchState): MatchDigest {
     for (const p of state.teams[inn.batting].players) {
       const b = inn.batters[p.id];
       if (!b) continue;
-      bat.push({ id: p.id, n: p.name, t: inn.batting, i: b.visits > 0 ? 1 : 0, r: b.runs, s: b.scored, b: b.balls, o: b.outs, x: b.boundaries });
+      bat.push({ id: p.id, n: p.name, t: inn.batting, i: b.visits > 0 ? 1 : 0, r: b.runs, s: b.scored, b: b.balls, o: b.outs, x: b.boundaries, f: b.fours, sx: b.sixes });
     }
     for (const id of inn.bowlingOrder) {
       const l = inn.bowlers[id];
@@ -68,7 +69,7 @@ export function digestOf(state: MatchState): MatchDigest {
   }
 
   return {
-    v: 1,
+    v: 2,
     teams: [state.setup.teams[0].id ?? null, state.setup.teams[1].id ?? null],
     bpo: state.rules.match.ballsPerOver,
     complete: state.status === 'complete',
@@ -121,7 +122,9 @@ export type PlayerTotals = {
   team: string;
   matches: number;
   seen: number[]; // which of the matches given to aggregate() the player was in
-  bat: { innings: number; runs: number; scored: number; balls: number; outs: number; best: number | null; boundaries: number };
+  // boundaries is every boundary hit. fours and sixes are the split. unsplit is the part of
+  // boundaries that comes from games whose record does not have the split yet.
+  bat: { innings: number; runs: number; scored: number; balls: number; outs: number; best: number | null; boundaries: number; fours: number; sixes: number; unsplit: number };
   bowl: { innings: number; balls: number; runs: number; wickets: number; wides: number; noBalls: number; best: { w: number; r: number } | null };
   field: { catches: number; runOuts: number; stumpings: number };
   mvp: number;
@@ -156,7 +159,7 @@ export function aggregate(matches: StatsMatch[], teams: StatsTeam[]): PlayerTota
         team: team?.name ?? '',
         matches: 0,
         seen: [],
-        bat: { innings: 0, runs: 0, scored: 0, balls: 0, outs: 0, best: null, boundaries: 0 },
+        bat: { innings: 0, runs: 0, scored: 0, balls: 0, outs: 0, best: null, boundaries: 0, fours: 0, sixes: 0, unsplit: 0 },
         bowl: { innings: 0, balls: 0, runs: 0, wickets: 0, wides: 0, noBalls: 0, best: null },
         field: { catches: 0, runOuts: 0, stumpings: 0 },
         mvp: 0,
@@ -181,6 +184,11 @@ export function aggregate(matches: StatsMatch[], teams: StatsTeam[]): PlayerTota
       p.bat.balls += l.b;
       p.bat.outs += l.o;
       p.bat.boundaries += l.x;
+      if (l.f == null || l.sx == null) p.bat.unsplit += l.x;
+      else {
+        p.bat.fours += l.f;
+        p.bat.sixes += l.sx;
+      }
       if (p.bat.best == null || l.r > p.bat.best) p.bat.best = l.r;
     }
     for (const l of m.digest.bowl) {
@@ -229,10 +237,12 @@ export function thresholds(games: number, bpo: number): { balls: number; bowled:
   return { balls: Math.max(6, 3 * g), bowled: Math.max(bpo, Math.ceil(g / 2) * bpo) };
 }
 
-type Board = 'runs' | 'strikeRate' | 'wickets' | 'economy' | 'fielding' | 'mvp';
+type Board = 'runs' | 'strikeRate' | 'wickets' | 'economy' | 'fielding' | 'mvp' | 'boundaries';
+export type BoundaryOrder = 'sixes' | 'fours' | 'total';
 
 // The players for one table, best first. Rate tables leave out anyone under the threshold.
-export function leaders(players: PlayerTotals[], board: Board, opts: { bpo: number; games: number }): PlayerTotals[] {
+// by: what the boundaries table is ordered by (sixes when not given).
+export function leaders(players: PlayerTotals[], board: Board, opts: { bpo: number; games: number; by?: BoundaryOrder }): PlayerTotals[] {
   const min = thresholds(opts.games, opts.bpo);
   const by = (score: (p: PlayerTotals) => number, tie: (p: PlayerTotals) => number) => (a: PlayerTotals, b: PlayerTotals) => score(b) - score(a) || tie(b) - tie(a) || a.name.localeCompare(b.name);
   switch (board) {
@@ -248,8 +258,42 @@ export function leaders(players: PlayerTotals[], board: Board, opts: { bpo: numb
       return players.filter((p) => dismissals(p) > 0).sort(by(dismissals, (p) => p.field.catches));
     case 'mvp':
       return players.filter((p) => p.matches > 0).sort(by((p) => p.mvp, (p) => p.bat.runs));
+    case 'boundaries': {
+      const hit = players.filter((p) => p.bat.boundaries > 0);
+      if (opts.by === 'fours') return hit.sort(by((p) => p.bat.fours, (p) => p.bat.sixes * 1000 + p.bat.boundaries));
+      if (opts.by === 'total') return hit.sort(by((p) => p.bat.boundaries, (p) => p.bat.sixes));
+      return hit.sort(by((p) => p.bat.sixes, (p) => p.bat.fours * 1000 + p.bat.boundaries));
+    }
   }
 }
+
+// Who has hit the most of something, with everyone level on it named together. Empty when
+// nobody has one.
+export function most(players: PlayerTotals[], count: (p: PlayerTotals) => number): { n: number; players: PlayerTotals[] } {
+  const n = Math.max(0, ...players.map(count));
+  return { n, players: n > 0 ? players.filter((p) => count(p) === n).sort((a, b) => a.name.localeCompare(b.name)) : [] };
+}
+
+// A match record made before something new was counted can be brought up to date by replaying
+// the match's balls. This is the check that makes that safe: the replayed record is only used
+// when it says exactly what the stored one says, for everything the stored one has. A match
+// whose last balls never reached the server replays to a different score, and is left alone.
+export function upgradeDigest(stored: MatchDigest, replayed: MatchDigest): MatchDigest | null {
+  // Field by field, not as text: the database hands a stored record back with its keys in a
+  // different order.
+  const same = <T>(a: T[], b: T[], key: (x: T) => unknown[]) => a.length === b.length && a.every((x, i) => JSON.stringify(key(x)) === JSON.stringify(key(b[i])));
+  if (stored.complete !== replayed.complete || stored.winner !== replayed.winner || stored.bpo !== replayed.bpo) return null;
+  if (!same(stored.inn, replayed.inn, (i) => [i.t, i.r, i.w, i.b, i.q, i.e])) return null;
+  if (!same(stored.bat, replayed.bat, (l) => [l.id, l.t, l.i, l.r, l.s, l.b, l.o, l.x])) return null;
+  if (!same(stored.bowl, replayed.bowl, (l) => [l.id, l.t, l.b, l.r, l.w, l.wd, l.nb])) return null;
+  if (!same(stored.field, replayed.field, (l) => [l.id, l.t, l.c, l.ro, l.st])) return null;
+  // The tournament teams come from the stored record: the replay reads the same setup, but the
+  // stored one is what the table has been using.
+  return { ...replayed, teams: stored.teams };
+}
+
+// Does this record lack something a current one has?
+export const isOldDigest = (d: MatchDigest) => d.v < 2 && d.bat.length > 0;
 
 // ---- One player, two spellings ----
 // "Thilak" in the squad and "Tilak" typed in late are two records until the organiser says they
@@ -314,7 +358,7 @@ export function roster(players: PlayerTotals[], teams: StatsTeam[]): PlayerTotal
         team: t.name,
         matches: 0,
         seen: [],
-        bat: { innings: 0, runs: 0, scored: 0, balls: 0, outs: 0, best: null, boundaries: 0 },
+        bat: { innings: 0, runs: 0, scored: 0, balls: 0, outs: 0, best: null, boundaries: 0, fours: 0, sixes: 0, unsplit: 0 },
         bowl: { innings: 0, balls: 0, runs: 0, wickets: 0, wides: 0, noBalls: 0, best: null },
         field: { catches: 0, runOuts: 0, stumpings: 0 },
         mvp: 0,

@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Log, rules, setup } from './helpers.ts';
-import { aggregate, chargedBalls, digestFromSummary, digestOf, leaders, likelyDuplicates, mergeSpellings, mvpPoints, roster, sharedGames, splitSpelling, thresholds } from '../stats.ts';
+import { replay } from '../engine.ts';
+import { aggregate, chargedBalls, digestFromSummary, digestOf, isOldDigest, leaders, likelyDuplicates, mergeSpellings, most, mvpPoints, roster, sharedGames, splitSpelling, thresholds, upgradeDigest } from '../stats.ts';
 import type { MatchDigest, StatsTeam } from '../stats.ts';
 import { summaryOf } from '../format.ts';
 import { trimIndex } from '../store.ts';
@@ -106,7 +107,7 @@ test('a tournament adds a player up across matches', () => {
   const all = aggregate([{ digest: one, teams: ['A', 'B'] }, { digest: two, teams: ['B', 'A'] }], TEAMS);
   const arun = all.find((p) => p.key === 'A:p1')!;
   assert.equal(arun.name, 'Arun Konda');
-  assert.deepEqual(arun.bat, { innings: 2, runs: 32, scored: 37, balls: 18, outs: 1, best: 20, boundaries: 5 });
+  assert.deepEqual(arun.bat, { innings: 2, runs: 32, scored: 37, balls: 18, outs: 1, best: 20, boundaries: 5, fours: 0, sixes: 0, unsplit: 5 });
   assert.equal(arun.matches, 2);
   const kasi = all.find((p) => p.key === 'A:p2')!;
   assert.equal(kasi.matches, 2, 'in the side counts as a match, also without batting');
@@ -249,4 +250,111 @@ test('a squad member who has not played can be the name that is kept', () => {
   const [keep, other] = likelyDuplicates(all).find(([k]) => k.name === 'Vamshi')!;
   const squad = mergeSpellings(SQUAD[0].squad, keep, other, nextId);
   assert.deepEqual(aggregate(typed, [{ ...SQUAD[0], squad }, SQUAD[1]]).map((p) => [p.key, p.name, p.bat.runs]), [['A:p2', 'Vamshi', 9]]);
+});
+
+// ---- Fours and sixes ----
+const hit = (id: string, n: string, x: number, f?: number, sx?: number, t: 0 | 1 = 0) => ({ id, n, t, i: 1 as const, r: 10, s: 10, b: 6, o: 0, x, ...(f == null ? {} : { f, sx }) });
+
+test('the match record carries fours and sixes', () => {
+  const st = new Log().bowl('b1').run(0, 'farFull').run(0, 'farBounce').run(0, 'farBounce').play(setup(short(), 4));
+  const d = digestOf(st);
+  assert.equal(d.v, 2);
+  const a1 = d.bat.find((l) => l.id === 'a1')!;
+  assert.deepEqual([a1.x, a1.f, a1.sx], [3, 1, 2]);
+  assert.equal(isOldDigest(d), false);
+  assert.deepEqual([d.bat.find((l) => l.id === 'a3')!.f, d.bat.find((l) => l.id === 'a3')!.sx], [0, 0], 'a batter with none has zeros, not gaps');
+});
+
+test('fours and sixes add up across games, and an old record is counted as not split', () => {
+  const games = [
+    { digest: line({ v: 2, bat: [hit('p1', 'Arun Konda', 5, 3, 2), hit('p2', 'Kasi', 2, 2, 0)] }), teams: ['A', 'B'] as [string, string] },
+    { digest: line({ v: 2, bat: [hit('p1', 'Arun Konda', 1, 0, 1), hit('q1', 'Vicky', 4, 1, 3, 1)] }), teams: ['A', 'B'] as [string, string] },
+    // Scored before fours and sixes were counted: only the combined number.
+    { digest: line({ v: 1, bat: [hit('p1', 'Arun Konda', 4), hit('p2', 'Kasi', 1)] }), teams: ['A', 'B'] as [string, string] },
+  ];
+  const all = aggregate(games, TEAMS);
+  const get = (key: string) => all.find((p) => p.key === key)!.bat;
+  assert.deepEqual([get('A:p1').fours, get('A:p1').sixes, get('A:p1').boundaries, get('A:p1').unsplit], [3, 3, 10, 4]);
+  assert.deepEqual([get('A:p2').fours, get('A:p2').sixes, get('A:p2').boundaries, get('A:p2').unsplit], [2, 0, 3, 1]);
+  assert.deepEqual([get('B:q1').fours, get('B:q1').sixes, get('B:q1').boundaries, get('B:q1').unsplit], [1, 3, 4, 0]);
+  assert.equal(isOldDigest(games[2].digest), true);
+
+  const opts = { bpo: 6, games: 2 };
+  // Level on sixes: more fours goes first.
+  assert.deepEqual(leaders(all, 'boundaries', opts).map((p) => p.name), ['Arun Konda', 'Vicky', 'Kasi']);
+  assert.deepEqual(leaders(all, 'boundaries', { ...opts, by: 'sixes' }).map((p) => p.name), ['Arun Konda', 'Vicky', 'Kasi']);
+  assert.deepEqual(leaders(all, 'boundaries', { ...opts, by: 'fours' }).map((p) => p.name), ['Arun Konda', 'Kasi', 'Vicky']);
+  assert.deepEqual(leaders(all, 'boundaries', { ...opts, by: 'total' }).map((p) => p.name), ['Arun Konda', 'Vicky', 'Kasi']);
+
+  // Who has the most, with joint leaders named together.
+  assert.deepEqual([most(all, (p) => p.bat.sixes).n, most(all, (p) => p.bat.sixes).players.map((p) => p.name)], [3, ['Arun Konda', 'Vicky']]);
+  assert.deepEqual([most(all, (p) => p.bat.fours).n, most(all, (p) => p.bat.fours).players.map((p) => p.name)], [3, ['Arun Konda']]);
+  assert.deepEqual(most([], (p) => p.bat.sixes), { n: 0, players: [] });
+});
+
+test('a player with no boundary is not in the boundaries table', () => {
+  const all = aggregate([{ digest: line({ v: 2, bat: [hit('p1', 'Arun Konda', 0, 0, 0), hit('p2', 'Kasi', 1, 1, 0)] }), teams: ['A', 'B'] }], TEAMS);
+  assert.deepEqual(leaders(all, 'boundaries', { bpo: 6, games: 1 }).map((p) => p.name), ['Kasi']);
+  assert.equal(most(all, (p) => p.bat.sixes).players.length, 0, 'nobody has a six, so nobody leads');
+});
+
+test('merged spellings share their fours and sixes', () => {
+  const games = [
+    { digest: line({ v: 2, bat: [hit('p1', 'Thilak', 2, 1, 1)] }), teams: ['A', 'B'] as [string, string] },
+    { digest: line({ v: 2, bat: [hit('late', 'Tilak', 3, 0, 3)] }), teams: ['A', 'B'] as [string, string] },
+  ];
+  const squad = [{ id: 'p1', name: 'Thilak', aka: [{ name: 'Tilak' }] }];
+  const all = aggregate(games, [{ id: 'A', name: 'Falcons', squad }, SQUAD[1]]);
+  assert.deepEqual(all.map((p) => [p.name, p.bat.fours, p.bat.sixes, p.bat.boundaries]), [['Thilak', 1, 4, 5]]);
+});
+
+// A real match, its record as it was stored before fours and sixes, and the same match replayed.
+function oldAndNew() {
+  const s = setup(short(), 4);
+  s.teams[0].id = 'team-a';
+  s.teams[1].id = 'team-b';
+  const log = new Log();
+  log.bowl('b1').run(0, 'farFull').run(0, 'farBounce').ball({ wicket: { kind: 'caught', who: 'striker', fielderId: 'b2' } }).dots(3).bowl('b2').dots(6);
+  // Team A made 5 (a four, a six, a wicket). Team B need 6: a four, then the six that wins it.
+  log.bowl('a1').run(0, 'farFull').run(0, 'farBounce');
+  const fresh = digestOf(log.play(s));
+  // What the database holds for an older match: version 1, no f or sx, and its keys reordered
+  // (it stores them sorted), which must not matter.
+  const reorder = (o: Record<string, unknown>) => Object.fromEntries(Object.keys(o).sort((a, b) => a.length - b.length || a.localeCompare(b)).map((k) => [k, o[k]]));
+  const stored = {
+    ...fresh,
+    v: 1 as const,
+    inn: fresh.inn.map((i) => reorder(i)),
+    bat: fresh.bat.map(({ f, sx, ...l }) => (void f, void sx, reorder(l))),
+    bowl: fresh.bowl.map((l) => reorder(l)),
+    field: fresh.field.map((l) => reorder(l)),
+  } as unknown as MatchDigest;
+  return { stored, fresh, log, s };
+}
+
+test('an older record is brought up to date from the replayed match', () => {
+  const { stored, fresh } = oldAndNew();
+  assert.equal(isOldDigest(stored), true);
+  const up = upgradeDigest(stored, { ...fresh, teams: [null, null] });
+  assert.ok(up, 'the replay agrees with the stored record');
+  assert.equal(up!.v, 2);
+  assert.deepEqual(up!.teams, ['team-a', 'team-b'], 'the stored team ids are kept');
+  const b1 = up!.bat.find((l) => l.id === 'b1')!;
+  assert.deepEqual([b1.x, b1.f, b1.sx], [2, 1, 1]);
+  const a1 = up!.bat.find((l) => l.id === 'a1')!;
+  assert.deepEqual([a1.x, a1.f, a1.sx], [2, 1, 1]);
+  assert.equal(isOldDigest(up!), false);
+});
+
+test('a stored score is never replaced by a replay that says something else', () => {
+  const { stored, fresh, log, s } = oldAndNew();
+  // The last ball never reached the server: the replay stops one ball short.
+  const short1 = digestOf(replay(s, log.events.slice(0, -1)));
+  assert.equal(upgradeDigest(stored, short1), null, 'a different total');
+  assert.equal(upgradeDigest(stored, { ...fresh, winner: 0 }), null, 'a different winner');
+  assert.equal(upgradeDigest(stored, { ...fresh, bat: fresh.bat.map((l, i) => (i === 0 ? { ...l, x: l.x + 1 } : l)) }), null, 'a different boundary count');
+  assert.equal(upgradeDigest(stored, { ...fresh, bat: fresh.bat.slice(1) }), null, 'a missing player');
+  assert.equal(upgradeDigest(stored, { ...fresh, bowl: fresh.bowl.map((l, i) => (i === 0 ? { ...l, w: l.w + 1 } : l)) }), null, 'a different wicket count');
+  assert.equal(upgradeDigest(stored, { ...fresh, field: [] }), null, 'a missing catch');
+  assert.equal(upgradeDigest(stored, { ...fresh, complete: false }), null, 'not finished');
 });
